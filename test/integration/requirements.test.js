@@ -108,9 +108,12 @@ test('destinations & property types: admin CRUD, uniqueness, deactivate instead 
   assert.equal((await app.api.del(`/api/property-types/${pt.body.id}`, app.adminToken)).status, 200, 'unused -> really deleted');
 });
 
-test('deleting a lead removes its requirement rows too', async () => {
+test('permanently deleting a lead removes its requirement rows too; archiving keeps them', async () => {
   const id = (await app.api.post('/api/leads', { name: 'Gone', phone: phone(), requirements: { destinationIds: [dest('West Cairo')], purpose: 'investment' } }, A1.token)).body.id;
-  assert.equal((await app.api.del(`/api/leads/${id}`, A1.token)).status, 200);
+  assert.equal((await app.api.post(`/api/leads/${id}/archive`, {}, A1.token)).status, 200);
+  const [kept] = await app.pool.query('SELECT COUNT(*) AS c FROM lead_requirement_destinations WHERE lead_id = ?', [id]);
+  assert.equal(Number(kept[0].c), 1, 'archived: the requirements stay');
+  assert.equal((await app.api.del(`/api/leads/${id}`, app.adminToken)).status, 200);
   const [rows] = await app.pool.query('SELECT COUNT(*) AS c FROM lead_requirement_destinations WHERE lead_id = ?', [id]);
   assert.equal(Number(rows[0].c), 0);
 });

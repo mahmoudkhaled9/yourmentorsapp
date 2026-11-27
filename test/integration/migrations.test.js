@@ -41,9 +41,10 @@ test('migration 009 turns the old history-deleting CASCADE keys into SET NULL / 
   await safeForeignKeys({ db, logger: { info() {} } }); // idempotent
   assert.deepEqual(await rules(), after1);
 
-  // and the behaviour: deleting a lead keeps its comment
+  // and the behaviour: a lead with a comment is refused permanent deletion, and the comment survives either way
   const lead = await app.api.post('/api/leads', { name: 'FK Check', phone: app.uniquePhone() }, app.adminToken);
   const note = await app.api.post('/api/comments', { entityType: 'lead', entityId: lead.body.id, content: 'history' }, app.adminToken);
-  assert.equal((await app.api.del(`/api/leads/${lead.body.id}`, app.adminToken)).status, 200);
+  assert.equal((await app.api.post(`/api/leads/${lead.body.id}/archive`, {}, app.adminToken)).status, 200);
+  assert.equal((await app.api.del(`/api/leads/${lead.body.id}`, app.adminToken)).status, 409, 'history: stays archived');
   assert.equal((await db.rows('SELECT id FROM comments WHERE id = ?', [note.body.id])).length, 1, 'the comment survives');
 });

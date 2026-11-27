@@ -1,4 +1,5 @@
 import express from 'express';
+import { assertNotArchived } from '../domain/archive.js';
 import { asyncHandler, forbidden, notFound } from '../http/errors.js';
 import { Validator, bodyOf, parseId } from '../lib/validate.js';
 import { nowSql } from '../lib/dates.js';
@@ -47,8 +48,9 @@ export function commentRoutes(ctx) {
     const content = v.string(body.content ?? body.body, 'content', { required: true, max: 5000 });
     v.assert();
     const created = await db.tx(async (tx) => {
-      const target = await tx.one(`SELECT id, user_id FROM \`${ENTITIES[type]}\` WHERE id = ?`, [entityId]);
+      const target = await tx.one(`SELECT * FROM \`${ENTITIES[type]}\` WHERE id = ?`, [entityId]);
       if (!target || !scope.has(target.user_id)) throw notFound(type === 'lead' ? 'Lead not found' : 'Cold call not found');
+      assertNotArchived(target, type === 'lead' ? 'Lead' : 'Cold call');
       const now = nowSql();
       // The author is ALWAYS the signed-in user; createdBy / createdById in the body are ignored (they allowed impersonation).
       const row = {

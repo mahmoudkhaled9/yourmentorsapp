@@ -115,6 +115,9 @@ test('IDOR: an agent cannot read, edit, reassign, delete or comment on a lead ow
     assert.equal((await app.api.put(`/api/leads/${id}`, { assignedToId: attacker.id }, attacker.token)).status, 404, 'steal');
     assert.equal((await app.api.del(`/api/leads/${id}`, attacker.token)).status, 404, 'delete');
     assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: [id] }, attacker.token)).status, 404, 'bulk delete');
+    assert.equal((await app.api.post(`/api/leads/${id}/archive`, {}, attacker.token)).status, 404, 'archive');
+    assert.equal((await app.api.post(`/api/leads/${id}/restore`, {}, attacker.token)).status, 404, 'restore');
+    assert.equal((await app.api.post('/api/leads/bulk-archive', { ids: [id] }, attacker.token)).status, 404, 'bulk archive');
     assert.equal((await app.api.post('/api/comments', { entityType: 'lead', entityId: id, content: 'hi' }, attacker.token)).status, 404, 'comment');
   }
   const still = (await app.api.get('/api/leads', app.adminToken)).body.find((l) => l.id === id);
@@ -122,7 +125,7 @@ test('IDOR: an agent cannot read, edit, reassign, delete or comment on a lead ow
   assert.equal(still.assignedToId, A1.id);
 });
 
-test("the owner and the owner's managers can edit; a manager can delete within the subtree", async () => {
+test("the owner and the owner's managers can edit; a manager archives and restores within the subtree; only admins delete", async () => {
   const { id } = (await app.api.post('/api/leads', lead({ name: 'Editable', assignedToId: A1.id }), app.adminToken)).body;
   assert.equal((await app.api.put(`/api/leads/${id}`, { name: 'By Owner' }, A1.token)).status, 200);
   assert.equal((await app.api.put(`/api/leads/${id}`, { name: 'By Manager' }, T.token)).status, 200);
@@ -130,7 +133,11 @@ test("the owner and the owner's managers can edit; a manager can delete within t
   const now = (await app.api.get('/api/leads', A1.token)).body.find((l) => l.id === id);
   assert.equal(now.name, 'By Manager', 'a project-only update keeps every other field');
   assert.equal(now.projectId, 2);
-  assert.equal((await app.api.del(`/api/leads/${id}`, T.token)).status, 200);
+  assert.equal((await app.api.post(`/api/leads/${id}/archive`, {}, T.token)).status, 200, 'manager archives');
+  assert.equal((await app.api.del(`/api/leads/${id}`, T.token)).status, 403, 'only administrators delete permanently');
+  assert.equal((await app.api.post(`/api/leads/${id}/restore`, {}, T.token)).status, 200, 'manager restores');
+  assert.equal((await app.api.post(`/api/leads/${id}/archive`, {}, A1.token)).status, 200, 'the owner (agent) archives');
+  assert.equal((await app.api.post(`/api/leads/${id}/restore`, {}, A1.token)).status, 403, 'agents cannot restore');
 });
 
 test('assignment rules: agents cannot hand leads to others; managers only inside their subtree; targets must exist and be active', async () => {
@@ -175,10 +182,14 @@ test('bulk operations are all-or-nothing and scope-checked', async () => {
   assert.equal(list.find((l) => l.id === ok1).assignedToId, A2.id);
   assert.equal(list.find((l) => l.id === ok2).assignedToId, A2.id);
   assert.equal((await app.api.post('/api/leads/bulk-assign', { ids: [ok1], assignedToId: A1.id }, A1.token)).status, 403);
+  assert.equal((await app.api.post('/api/leads/bulk-archive', { ids: [ok1, foreign] }, T.token)).status, 404);
+  assert.equal((await app.api.get('/api/leads', app.adminToken)).body.some((l) => l.id === ok1), true, 'nothing archived');
+  assert.equal((await app.api.post('/api/leads/bulk-archive', { ids: [ok1, ok2] }, T.token)).status, 200);
   assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: [ok1, foreign] }, T.token)).status, 404);
-  assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: [ok1, ok2] }, T.token)).status, 200);
-  assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: 'nope' }, T.token)).status, 400);
-  assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: Array.from({ length: 501 }, (_, i) => i + 1) }, T.token)).status, 400);
+  assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: [ok1, ok2] }, T.token)).status, 403, 'only administrators delete permanently');
+  assert.equal((await app.api.post('/api/leads/bulk-archive', { ids: 'nope' }, T.token)).status, 400);
+  assert.equal((await app.api.post('/api/leads/bulk-archive', { ids: Array.from({ length: 501 }, (_, i) => i + 1) }, T.token)).status, 400);
+  assert.equal((await app.api.post('/api/leads/bulk-delete', { ids: [ok1, ok2] }, app.adminToken)).status, 200, 'administrator: archived, no history');
 });
 
 test('cold calls follow the same ownership rules', async () => {

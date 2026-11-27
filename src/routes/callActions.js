@@ -1,4 +1,5 @@
 import express from 'express';
+import { assertNotArchived } from '../domain/archive.js';
 import { asyncHandler, badRequest, conflict, forbidden, notFound } from '../http/errors.js';
 import { Validator, bodyOf, parseId } from '../lib/validate.js';
 import { nowSql, toIso } from '../lib/dates.js';
@@ -51,6 +52,7 @@ export function callActionRoutes(ctx) {
       const result = await db.tx(async (tx) => {
         const record = await tx.one(`SELECT * FROM \`${table}\` WHERE id = ? FOR UPDATE`, [entityId]);
         if (!record || !scope.has(record.user_id)) throw notFound(`${label} not found`);
+        assertNotArchived(record, label);
         // the same Save sent twice (double click, retry after a network error) returns the first call, no duplicate
         if (input.requestId) {
           const dup = await tx.one('SELECT id, lead_id, cold_call_id FROM call_history WHERE user_id = ? AND request_id = ?', [actor.id, input.requestId]);

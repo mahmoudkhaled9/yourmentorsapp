@@ -103,17 +103,24 @@ test('bad ids are 400/404, not 500', async () => {
   assert.equal((await app.api.get('/api/does-not-exist', app.adminToken)).status, 404);
 });
 
-test("lead delete removes the row; its comments are kept (no silent data loss) and a new lead never reuses its id", async () => {
+test('lead removal: archiving keeps the lead and its comments; a lead with history is never deleted permanently; ids are never reused', async () => {
   const { id } = (await app.api.post('/api/leads', lead({ assignedToId: A1.id }), app.adminToken)).body;
   await app.api.post('/api/comments', { entityType: 'lead', entityId: id, content: 'keep me' }, A1.token);
-  assert.equal((await app.api.del(`/api/leads/${id}`, app.adminToken)).status, 200);
-  assert.equal((await q('SELECT id FROM leads WHERE id = ?', [id])).length, 0);
-  // Kept in EVERY layout. A database built from schema.sql used to have comments.lead_id ... ON DELETE CASCADE, so a
-  // new (e.g. production) installation silently deleted the history; migration 009 / schema.sql now use SET NULL.
-  const kept = (await q('SELECT id FROM comments WHERE entity_id = ? AND entity_type = ?', [id, 'lead'])).length;
-  assert.equal(kept, 1);
+  assert.equal((await app.api.del(`/api/leads/${id}`, app.adminToken)).status, 409, 'must be archived first');
+  assert.equal((await app.api.post(`/api/leads/${id}/archive`, {}, A1.token)).status, 200, 'the owner archives');
+  const refused = await app.api.del(`/api/leads/${id}`, app.adminToken);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'HAS_HISTORY');
+  assert.equal(refused.body.details.history.comments, 1);
+  assert.equal((await q('SELECT id FROM leads WHERE id = ?', [id])).length, 1, 'the lead is still there (archived)');
+  assert.equal((await q('SELECT id FROM comments WHERE entity_id = ? AND entity_type = ?', [id, 'lead'])).length, 1, 'its comment is kept');
+  // a lead without any history (e.g. a mistaken entry) can be removed for good by an administrator
+  const clean = (await app.api.post('/api/leads', lead(), app.adminToken)).body.id;
+  assert.equal((await app.api.post(`/api/leads/${clean}/archive`, {}, app.adminToken)).status, 200);
+  assert.equal((await app.api.del(`/api/leads/${clean}`, app.adminToken)).status, 200);
+  assert.equal((await q('SELECT id FROM leads WHERE id = ?', [clean])).length, 0);
   const next = (await app.api.post('/api/leads', lead(), app.adminToken)).body.id;
-  assert.ok(next > id, 'the deleted id is not handed out again (old comments must not attach to a new client)');
+  assert.ok(next > clean, 'the deleted id is not handed out again (old references must not attach to a new client)');
 });
 
 test('cold call: create / update / delete with validation', async () => {
@@ -125,7 +132,9 @@ test('cold call: create / update / delete with validation', async () => {
   assert.equal((await app.api.put(`/api/cold-calls/${r.body.id}`, { projectId: 3, statusId: 3 }, A1.token)).status, 200, 'unknown fields are ignored');
   const row = (await q('SELECT * FROM cold_calls WHERE id = ?', [r.body.id]))[0];
   assert.equal(row.status_id, 3); assert.equal(row.user_id, A1.id); assert.equal(row.notes, 'n');
-  assert.equal((await app.api.del(`/api/cold-calls/${r.body.id}`, A1.token)).status, 200);
+  assert.equal((await app.api.post(`/api/cold-calls/${r.body.id}/archive`, {}, A1.token)).status, 200, 'the owner archives');
+  assert.equal((await app.api.del(`/api/cold-calls/${r.body.id}`, A1.token)).status, 403, 'only administrators delete permanently');
+  assert.equal((await app.api.del(`/api/cold-calls/${r.body.id}`, app.adminToken)).status, 200);
 });
 
 // ------------------------------------------------------- reference data -------------------------------------------
@@ -149,8 +158,11 @@ test('statuses: validation, uniqueness, rename propagates, and an in-use status 
   assert.match(del.body.error, /1 leads/);
   assert.match(del.body.error, /1 cold calls/);
   assert.equal((await q('SELECT id FROM cold_calls WHERE id = ?', [cc.body.id])).length, 1, 'the cold call survives');
-  await app.api.del(`/api/leads/${ld.body.id}`, app.adminToken);
-  await app.api.del(`/api/cold-calls/${cc.body.id}`, app.adminToken);
+  // the lead has history (a comment), so it is never deleted: it moves to another status instead
+  const other = (await app.api.get('/api/statuses', app.adminToken)).body.find((st) => st.id !== sid).id;
+  assert.equal((await app.api.put(`/api/leads/${ld.body.id}`, { statusId: other }, app.adminToken)).status, 200);
+  await app.api.post(`/api/cold-calls/${cc.body.id}/archive`, {}, app.adminToken);
+  assert.equal((await app.api.del(`/api/cold-calls/${cc.body.id}`, app.adminToken)).status, 200, 'no history: deleted');
   assert.equal((await app.api.del(`/api/statuses/${sid}`, app.adminToken)).status, 200);
   assert.equal((await app.api.del(`/api/statuses/${sid}`, app.adminToken)).status, 404);
 });
@@ -186,6 +198,7 @@ test('sources, developers, projects: CRUD, referential checks and in-use guards'
   const l = await app.api.post('/api/leads', lead({ projectId: proj.body.id, source: `Billboard ${app.runTag}`, assignedToId: A1.id }), app.adminToken);
   assert.equal((await app.api.del(`/api/projects/${proj.body.id}`, app.adminToken)).status, 409);
   assert.equal((await app.api.del(`/api/lead-sources/${src.body.id}`, app.adminToken)).status, 409);
+  await app.api.post(`/api/leads/${l.body.id}/archive`, {}, app.adminToken);
   await app.api.del(`/api/leads/${l.body.id}`, app.adminToken);
   assert.equal((await app.api.del(`/api/projects/${proj.body.id}`, app.adminToken)).status, 200);
   assert.equal((await app.api.del(`/api/developers/${dev.body.id}`, app.adminToken)).status, 200);
@@ -314,6 +327,7 @@ test('an import reserves its whole id block: a deleted imported id is never hand
   assert.equal(r.body.count, 3);
   const ids = (await app.api.get('/api/leads', app.adminToken)).body.filter((x) => phones.includes(x.phone)).map((x) => x.id).sort((a, b) => a - b);
   const highest = ids[2];
+  assert.equal((await app.api.post(`/api/leads/${highest}/archive`, {}, app.adminToken)).status, 200);
   assert.equal((await app.api.del(`/api/leads/${highest}`, app.adminToken)).status, 200);
   const created = await app.api.post('/api/leads', lead(), app.adminToken);
   assert.ok(created.body.id > highest, `new id ${created.body.id} must be above the deleted imported id ${highest}`);
