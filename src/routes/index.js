@@ -13,6 +13,7 @@ import { miscRoutes } from './misc.js';
 import { callActionRoutes } from './callActions.js';
 import { poolRoutes } from './pool.js';
 import { coldCallSpec, leadSpec } from '../domain/recordSpecs.js';
+import { dashboardRoutes } from './dashboard.js';
 
 /** Order matters: per-IP limit -> public login -> authentication -> per-user limit -> body parsing -> protected routes. */
 export function createApiRouter(ctx) {
@@ -43,5 +44,6 @@ export function createApiRouter(ctx) {
   api.use(callActionRoutes(ctx));
   api.use(poolRoutes(ctx));
   api.use(miscRoutes(ctx));
+  api.use(dashboardRoutes(ctx));
   return api;
 }
