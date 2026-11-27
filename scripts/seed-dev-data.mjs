@@ -59,7 +59,10 @@ try {
 
   const admin = await db.one("SELECT id, role FROM users WHERE role = 'admin' AND (status IS NULL OR status = 1) ORDER BY id LIMIT 1");
   if (!admin) throw new Error('no active administrator in this database');
-  const token = ctx.tokens.issue(admin); // in-process: the script already has database access
+  // in-process: the script already has database access; it gets its own short session, ended when it finishes
+  const session = await ctx.sessions.create(admin, { userAgent: 'seed-dev-data script' });
+  const token = ctx.tokens.issue(admin, session.sid);
+  ctx.onClose.push(() => ctx.sessions.revoke(session.sid, { reason: 'script_finished' }).catch(() => {}));
   server = http.createServer(createApp(ctx));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}/api`;

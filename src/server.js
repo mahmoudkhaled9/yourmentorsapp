@@ -4,6 +4,7 @@ import { createLogger } from './logger.js';
 import { createDb, createMysqlPool, waitForDatabase } from './db.js';
 import { createPasswordService } from './auth/passwords.js';
 import { createTokenService } from './auth/tokens.js';
+import { createSessionService } from './auth/sessions.js';
 import { loadScope } from './auth/policy.js';
 import { createAuditor } from './domain/audit.js';
 import { loadSchema } from './schema.js';
@@ -19,7 +20,7 @@ export async function createContext({ config, pool, logger, waitForDb = true }) 
   if (waitForDb) await waitForDatabase(db, { retries: config.db.connectRetries, logger });
   const passwords = createPasswordService({ rounds: config.bcryptRounds });
   const tokens = createTokenService(config.jwt);
-  const ctx = { config, logger, db, passwords, tokens, onClose: [] };
+  const ctx = { config, logger, db, passwords, tokens, sessions: createSessionService({ db, config }), onClose: [] };
   await runMigrations(ctx);
   ctx.schema = await loadSchema(db);
   ctx.userColumns = ctx.schema.pick('users', USER_AUTH_COLUMNS).join(', ');

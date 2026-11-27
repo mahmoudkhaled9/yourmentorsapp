@@ -119,7 +119,11 @@ data itself must be rolled back. Frontend — upload the previous `release/*.tar
 ## 8. Security notes for operators
 
 - `.env` is readable by the service user only; never commit it. Rotate `JWT_SECRET` to sign everybody out.
-- Sessions: JWT in the browser's localStorage, `JWT_EXPIRES_IN` (default 7 days). A password change or admin reset
-  revokes that user's older sessions at once; deactivating a user locks them out at once. "Log out" ends the session
-  in that browser only.
+- Sessions (server-side, table `user_sessions`): a 15-minute access token (`ACCESS_TOKEN_TTL`, kept in the browser)
+  bound to a session, renewed through a rotating refresh token in an httpOnly, SameSite=Strict cookie on `/api/auth`
+  (Secure in production). A session ends at most `SESSION_MAX_DAYS` (7) after sign-in. Reusing an old refresh token
+  ends the session (theft detection). Log out, an administrator's "sign out everywhere"
+  (`POST /api/users/:id/sessions/revoke`), a password change/reset and deactivation take effect immediately.
+  The API must be reachable under `/api` (the cookie path) and the frontend origin must be in `CORS_ORIGIN`.
+  `JWT_EXPIRES_IN` is no longer used: remove it from `.env`.
 - Rate limits are per process (fine for one instance; use a shared store before running several API instances).

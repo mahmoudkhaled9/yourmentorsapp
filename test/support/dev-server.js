@@ -22,7 +22,7 @@ export const DEMO_PASSWORD = process.env.DEMO_PASSWORD ?? 'Demo-Pass-2026';
 export { DEMO_ACCOUNTS };
 
 const config = loadConfig({
-  NODE_ENV: 'test', PORT: String(port), JWT_SECRET: crypto.randomBytes(32).toString('hex'), LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
+  NODE_ENV: 'test', PORT: String(port), JWT_SECRET: process.env.E2E_JWT_SECRET || crypto.randomBytes(32).toString('hex'), // browser tests sign expired tokens with it LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
   INITIAL_ADMIN_EMAIL: DEMO_ACCOUNTS.admin, INITIAL_ADMIN_PASSWORD: DEMO_PASSWORD, INITIAL_ADMIN_NAME: 'Demo Admin', BCRYPT_ROUNDS: '6',
   CORS_ORIGIN: process.env.CORS_ORIGIN ?? 'http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://127.0.0.1:5173',
   LOGIN_MAX_FAILURES: '50', API_MAX_PER_USER_PER_MIN: '100000', LOGIN_MAX_PER_IP_PER_MIN: '10000', API_MAX_PER_IP_PER_15MIN: '1000000',

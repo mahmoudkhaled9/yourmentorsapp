@@ -12,7 +12,7 @@ import { validateAvatar } from './auth.js';
 const PUBLIC_COLUMNS = 'id, name, email, phone, role, title, department, department_id, jobtitle_id, parent_id, status, image, created_at, updated_at';
 
 export function userRoutes(ctx) {
-  const { db, schema, passwords, audit } = ctx;
+  const { db, schema, passwords, sessions, audit } = ctx;
   const router = express.Router();
   const loadPublic = (run, id) => run.one(`SELECT ${PUBLIC_COLUMNS} FROM users WHERE id = ?`, [id]);
 
@@ -141,6 +141,9 @@ export function userRoutes(ctx) {
         image: avatar ?? existing.image ?? DEFAULT_USER_IMAGE, updated_at: now,
       };
       if (hash) { changes.password = hash; changes.password_changed_at = now; }
+      // an administrator's password reset or deactivation signs the person out everywhere, immediately
+      const deactivated = !nextActive && Number(existing.status ?? 1) === 1;
+      if (hash || deactivated) await sessions.revokeAllForUser(id, { by: actor.id, reason: hash ? 'password_reset' : 'deactivated', run: tx });
       const filtered = schema.only('users', changes);
       const cols = Object.keys(filtered);
       await tx.exec(`UPDATE users SET ${cols.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`, [...cols.map((c) => filtered[c]), id]);
@@ -197,11 +200,42 @@ export function userRoutes(ctx) {
       await nullify('pool_batch_items', 'ended_by = NULL', 'ended_by');
       await nullify('pool_numbers', 'user_id = NULL');
       if (schema.hasTable('notifications')) await tx.exec('DELETE FROM notifications WHERE user_id = ?', [id]);
+      if (schema.hasTable('user_sessions')) await tx.exec('DELETE FROM user_sessions WHERE user_id = ?', [id]); // sign-ins, not history
       await tx.exec('DELETE FROM users WHERE id = ?', [id]);
       return existing;
     });
     await audit({ userId: req.currentUser.id, entityType: 'users', entityId: id, action: 'deleted', summary: `User deleted: ${removed.name}`, metadata: { email: removed.email, role: removed.role } });
     res.json({ ok: true });
+  }));
+
+  // ---- sessions (administrators) -----------------------------------------------------------------------------------
+  const userExists = async (id) => { if (!(await db.one('SELECT id FROM users WHERE id = ?', [id]))) throw notFound('User not found'); };
+  router.get('/users/:id/sessions', asyncHandler(async (req, res) => {
+    requireSuper(req.currentUser);
+    const id = parseId(req.params.id);
+    await userExists(id);
+    res.json(await sessions.listForUser(id));
+  }));
+  /** Signs a user out everywhere (all live sessions). */
+  router.post('/users/:id/sessions/revoke', asyncHandler(async (req, res) => {
+    requireSuper(req.currentUser);
+    bodyOf(req);
+    const id = parseId(req.params.id);
+    await userExists(id);
+    const count = await sessions.revokeAllForUser(id, { by: req.currentUser.id, reason: 'admin_revoked' });
+    await audit({ userId: req.currentUser.id, entityType: 'users', entityId: id, action: 'sessions_revoked', summary: `Signed user #${id} out of ${count} session(s)` });
+    res.json({ ok: true, count });
+  }));
+  /** Ends one session of a user. */
+  router.delete('/users/:id/sessions/:sid', asyncHandler(async (req, res) => {
+    requireSuper(req.currentUser);
+    const id = parseId(req.params.id);
+    const sid = String(req.params.sid);
+    const row = await db.one('SELECT id FROM user_sessions WHERE id = ? AND user_id = ?', [sid, id]);
+    if (!row) throw notFound('Session not found');
+    const count = await sessions.revoke(sid, { by: req.currentUser.id, reason: 'admin_revoked' });
+    await audit({ userId: req.currentUser.id, entityType: 'users', entityId: id, action: 'sessions_revoked', summary: `Ended one session of user #${id}` });
+    res.json({ ok: true, count });
   }));
 
   return router;

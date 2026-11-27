@@ -95,7 +95,9 @@ test('a token for a user that no longer exists is rejected', async () => {
 
 test('the role inside a token is not trusted: privileges come from the database', async () => {
   const u = await app.createUser();
-  const forged = jwt.sign({ sub: String(u.id), role: 'admin' }, testEnv().JWT_SECRET, { expiresIn: '1h' });
+  // a correctly signed token for a real, live session that claims role=admin: the database role (agent) still decides
+  const { sid } = await app.ctx.sessions.create(u);
+  const forged = jwt.sign({ sub: String(u.id), role: 'admin', sid, pwv: 0 }, testEnv().JWT_SECRET, { expiresIn: '1h' });
   assert.equal((await app.api.post('/api/statuses', { name: 'X', color: '#111111' }, forged)).status, 403);
 });
 
@@ -135,16 +137,20 @@ test('a password change revokes a token issued in the SAME second (no sleep; the
   assert.equal((await app.api.get('/api/auth/me', fresh)).status, 200);
 });
 
-test('tokens issued before the password-version claim existed keep working until a later password change', async () => {
+test('tokens without a server-side session (issued before sessions existed, or forged) are refused', async () => {
   const u = await app.createUser({ password: 'Legacy-Token-Pass-1' });
   const secret = testEnv().JWT_SECRET;
-  const legacy = (iat) => jwt.sign({ sub: String(u.id), role: 'agent', iat }, secret, { algorithm: 'HS256', expiresIn: '1h' });
   const now = Math.floor(Date.now() / 1000);
-  assert.equal((await app.api.get('/api/auth/me', legacy(now))).status, 200, 'never changed: an old-style token is fine');
-  const changedAt = new Date((now - 60) * 1000).toISOString().slice(0, 19).replace('T', ' ');
-  await app.ctx.db.exec('UPDATE users SET password_changed_at = ? WHERE id = ?', [changedAt, u.id]);
-  assert.equal((await app.api.get('/api/auth/me', legacy(now))).status, 200, 'issued after the change: still valid');
-  assert.equal((await app.api.get('/api/auth/me', legacy(now - 120))).status, 401, 'issued before the change: revoked');
+  const legacy = jwt.sign({ sub: String(u.id), role: 'agent', iat: now }, secret, { algorithm: 'HS256', expiresIn: '1h' });
+  const r = await app.api.get('/api/auth/me', legacy);
+  assert.equal(r.status, 401, 'an old 7-day token cannot be revoked, so it is not accepted any more');
+  assert.equal(r.body.code, 'SESSION_REVOKED');
+  const unknown = jwt.sign({ sub: String(u.id), role: 'agent', sid: 'x'.repeat(24), pwv: 0 }, secret, { algorithm: 'HS256', expiresIn: '1h' });
+  assert.equal((await app.api.get('/api/auth/me', unknown)).status, 401, 'a session id that does not exist');
+  // and a session of ANOTHER user cannot be borrowed
+  const { sid } = await app.ctx.sessions.create(await app.createUser());
+  const borrowed = jwt.sign({ sub: String(u.id), role: 'agent', sid, pwv: 0 }, secret, { algorithm: 'HS256', expiresIn: '1h' });
+  assert.equal((await app.api.get('/api/auth/me', borrowed)).status, 401);
 });
 
 test("admin resetting a password revokes the user's old sessions too", async () => {

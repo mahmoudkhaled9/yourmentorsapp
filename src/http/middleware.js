@@ -48,11 +48,13 @@ export function corsMiddleware({ origins, allowAll }) {
       res.setHeader('Access-Control-Allow-Origin', allowAll ? '*' : origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After');
+      // the refresh cookie needs credentialed requests; never combined with '*'
+      if (!allowAll) res.setHeader('Access-Control-Allow-Credentials', 'true');
     }
     if (req.method === 'OPTIONS' && req.headers['access-control-request-method']) {
       if (ok) {
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Request-Id');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Request-Id, X-Requested-With');
         res.setHeader('Access-Control-Max-Age', '600');
       }
       res.status(204).end();
@@ -110,7 +112,7 @@ export function routeAwareJsonParser() {
 export const smallJsonParser = () => express.json({ limit: '10kb' });
 
 /** Verifies the bearer token and loads the current user fresh from the DB on every request (deactivation is immediate). */
-export function authenticate({ db, tokens, userColumns }) {
+export function authenticate({ db, tokens, sessions, userColumns }) {
   return async (req, res, next) => {
     try {
       const header = String(req.headers.authorization ?? '');
@@ -119,7 +121,9 @@ export function authenticate({ db, tokens, userColumns }) {
       let payload;
       try {
         payload = tokens.verify(match[1]);
-      } catch {
+      } catch (err) {
+        // TOKEN_EXPIRED tells the browser to renew silently with its refresh cookie; anything else means sign in again
+        if (err?.name === 'TokenExpiredError') throw unauthorized('Your access token has expired', 'TOKEN_EXPIRED');
         throw unauthorized('Your session is invalid or has expired, please sign in again', 'TOKEN_INVALID');
       }
       const userId = Number(payload.sub);
@@ -127,12 +131,18 @@ export function authenticate({ db, tokens, userColumns }) {
       const user = await db.one(`SELECT ${userColumns} FROM users WHERE id = ? LIMIT 1`, [userId]);
       if (!user) throw unauthorized('Account no longer exists', 'TOKEN_INVALID');
       if (!isActiveUser(user)) throw unauthorized('This account is disabled', 'ACCOUNT_DISABLED');
+      // Every access token belongs to a server-side session, checked on every request: logout, an administrator's
+      // revocation or a detected refresh-token theft take effect at once. Tokens from before sessions existed have no
+      // `sid` and are refused (one more sign-in after the upgrade).
+      const session = await sessions.active(payload.sid);
+      if (!session || Number(session.user_id) !== Number(payload.sub)) throw unauthorized('Your session has ended, please sign in again', 'SESSION_REVOKED');
       const version = passwordVersion(user);
       // Tokens carry the password version they were issued for and must match it exactly (a change in the same second
       // as the token's iat is still a change). Tokens issued before `pwv` existed keep the older iat rule.
       const revoked = payload.pwv !== undefined ? Number(payload.pwv) !== version : version > 0 && Number(payload.iat) < version;
       if (revoked) throw unauthorized('Your password was changed, please sign in again', 'SESSION_REVOKED');
       req.auth = payload;
+      req.sessionId = String(payload.sid);
       req.currentUser = user;
       next();
     } catch (err) {

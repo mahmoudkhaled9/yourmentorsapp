@@ -13,7 +13,8 @@ import { startTestApp, testEnv } from '../support/harness.js';
  */
 let app; let D; let T; let A1; let T2; let B;
 let routes;
-const PUBLIC = new Set(['GET /health', 'GET /api/health', 'GET /live', 'POST /api/auth/login']);
+// refresh / logout authenticate with the httpOnly refresh cookie (+ X-Requested-With), not a bearer token: see sessions.test.js
+const PUBLIC = new Set(['GET /health', 'GET /api/health', 'GET /live', 'POST /api/auth/login', 'POST /api/auth/refresh', 'POST /api/auth/logout']);
 const LEAKS = /\bER_[A-Z_]+|SQLITE|sql syntax|at [\w$.<>]+ \(.*\.js:\d+|node_modules|stack/i;
 
 function listRoutes(server) {

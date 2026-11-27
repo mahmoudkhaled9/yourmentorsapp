@@ -189,6 +189,7 @@ export function recordRoutes(ctx, spec) {
     }
   };
   const single = (action, verb, work) => asyncHandler(async (req, res) => {
+    bodyOf(req);
     const id = parseId(req.params.id);
     const scope = await ctx.scopeFor(req);
     const rows = await db.tx((tx) => work(tx, req, scope, [id]));

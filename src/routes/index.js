@@ -28,7 +28,7 @@ export function createApiRouter(ctx) {
     handler: (req, res) => res.status(429).json({ error: 'Too many requests from this network, please slow down', code: 'RATE_LIMITED', requestId: req.id }),
   }));
   api.use(publicAuthRoutes(ctx));
-  api.use(authenticate({ db: ctx.db, tokens: ctx.tokens, userColumns: ctx.userColumns }));
+  api.use(authenticate({ db: ctx.db, tokens: ctx.tokens, sessions: ctx.sessions, userColumns: ctx.userColumns }));
   api.use(rateLimitMiddleware(perUser, { keyFn: (req) => `u${req.currentUser.id}`, message: 'Too many requests, please slow down' }));
   api.use(routeAwareJsonParser());
 

@@ -50,6 +50,17 @@ export function loadConfig(env = process.env) {
     else warnings.push('JWT_SECRET is short or looks like a placeholder; anyone who guesses it can forge logins. Run `npm run gen-secret -- --write`.');
   }
 
+  // Sessions: a short access token (ACCESS_TOKEN_TTL, default 15 minutes, at most 60) renewed through a rotating
+  // refresh token in an httpOnly cookie; a session lasts at most SESSION_MAX_DAYS (default and maximum 7) from sign-in.
+  const accessTtl = String(env.ACCESS_TOKEN_TTL ?? '15m').trim();
+  const ttlMatch = accessTtl.match(/^(\d+)(s|m)$/);
+  const accessSeconds = ttlMatch ? Number(ttlMatch[1]) * (ttlMatch[2] === 'm' ? 60 : 1) : NaN;
+  if (!(accessSeconds >= 60 && accessSeconds <= 3600)) errors.push('ACCESS_TOKEN_TTL must be between 1m and 60m (for example 15m).');
+  const sessionMaxDays = toInt(env.SESSION_MAX_DAYS, 7, { min: 1, max: 7 });
+  if (env.JWT_EXPIRES_IN && env.JWT_EXPIRES_IN !== accessTtl) {
+    warnings.push(`JWT_EXPIRES_IN is no longer used: access tokens last ACCESS_TOKEN_TTL (${accessTtl}) and sessions SESSION_MAX_DAYS (${sessionMaxDays} days). Remove JWT_EXPIRES_IN from your .env.`);
+  }
+
   // CORS_ORIGIN is the name the project already used; CORS_ORIGINS is accepted too. Both take a comma-separated list.
   const corsRaw = [...toList(env.CORS_ORIGIN), ...toList(env.CORS_ORIGINS)];
   const corsAll = corsRaw.includes('*');
@@ -71,7 +82,8 @@ export function loadConfig(env = process.env) {
     isProd,
     port: toInt(env.PORT, 4001, { min: 0, max: 65535 }),
     db: readDbConfig(env),
-    jwt: { secret, expiresIn: env.JWT_EXPIRES_IN || '7d' },
+    jwt: { secret, expiresIn: accessSeconds },
+    sessions: { maxAgeMs: sessionMaxDays * 24 * 3600 * 1000, refreshRaceMs: 30000, cookieName: 'mentors_rt', cookiePath: '/api/auth' },
     cors: { origins: corsOrigins, allowAll: corsAll },
     trustProxy,
     /** Production only: also insert the sample developers / projects from seed/ (off by default). */
