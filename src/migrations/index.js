@@ -9,9 +9,10 @@ import * as projectDetails from './007_project_details.js';
 import * as callActions from './008_call_actions.js';
 import * as safeForeignKeys from './009_safe_foreign_keys.js';
 import * as numberPool from './010_number_pool.js';
+import * as dealOrphanAgents from './011_deal_orphan_agents.js';
 import { nowSql } from '../lib/dates.js';
 
-export const MIGRATIONS = [base, legacy, indexes, emailUnique, passwords, sequences, requirements, projectDetails, callActions, safeForeignKeys, numberPool];
+export const MIGRATIONS = [base, legacy, indexes, emailUnique, passwords, sequences, requirements, projectDetails, callActions, safeForeignKeys, numberPool, dealOrphanAgents];
 const LOCK = 'mentors_crm_migrations';
 
 /**

@@ -178,7 +178,15 @@ export function userRoutes(ctx) {
       const leadSets = ['user_id = NULL', ...['assignedToId', 'assignedTo', 'teamLeaderId', 'teamLeader'].filter((c) => schema.has('leads', c)).map((c) => `${c} = NULL`)];
       await nullify('leads', leadSets.join(', '));
       await nullify('cold_calls', 'user_id = NULL');
-      await nullify('deals', 'user_id = NULL');
+      // a deal keeps its seller in up to three columns (user_id + the legacy agent_id / agentId); clear every one of
+      // them, or the deal keeps pointing at a missing user and can no longer be edited. agentName stays as history.
+      if (schema.hasTable('deals')) {
+        const agentCols = ['user_id', 'agent_id', 'agentId'].filter((c) => schema.has('deals', c));
+        if (agentCols.length) {
+          const sets = agentCols.map((c) => `\`${c}\` = ${c === 'agentId' ? '0' : 'NULL'}`).join(', ');
+          await tx.exec(`UPDATE deals SET ${sets} WHERE ${agentCols.map((c) => `\`${c}\` = ?`).join(' OR ')}`, agentCols.map(() => id));
+        }
+      }
       await nullify('users', `parent_id = NULL${schema.has('users', 'teamLeaderId') ? ', teamLeaderId = NULL' : ''}`, 'parent_id');
       await nullify('tasks', 'assigned_to_id = NULL', 'assigned_to_id');
       await nullify('pipeline', 'owner_id = NULL', 'owner_id');

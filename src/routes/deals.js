@@ -89,11 +89,11 @@ export function dealRoutes(ctx) {
   }
 
   /** `d` is a complete deal in the client's shape; produces every column (canonical + legacy mirrors). */
-  async function buildRow(tx, d, { id, now, create, keepCommission }) {
+  async function buildRow(tx, d, { id, now, create, keepCommission, keepAgentName }) {
     const agent = d.agentId ? await tx.one('SELECT id, name, role FROM users WHERE id = ?', [d.agentId]) : null;
     if (d.agentId && !agent) throw badRequest('Unknown agent', [{ field: 'agentId', message: 'does not exist' }]);
     if (d.brokerId && !(await tx.one('SELECT id FROM brokers WHERE id = ?', [d.brokerId]))) throw badRequest('Unknown broker', [{ field: 'brokerId', message: 'does not exist' }]);
-    const agentName = agent?.name ?? 'Unknown';
+    const agentName = agent?.name ?? keepAgentName ?? 'Unknown';
     const projectName = await nameById(tx, 'projects', d.projectId);
     const developerName = await nameById(tx, 'developers', d.developerId);
     const price = d.contractPrice || d.amount || 0;
@@ -151,6 +151,13 @@ export function dealRoutes(ctx) {
       v.assert();
       const merged = { ...serializeDeal(existing) };
       merged.agentId = existing.user_id ?? existing.agent_id ?? existing.agentId ?? null;
+      // The seller's account may have been deleted: an edit that does not change the seller keeps the deal without an
+      // agent account (and keeps the stored seller name) instead of failing with "Unknown agent".
+      let keepAgentName;
+      if (parsed.agentId === undefined && !(merged.agentId && (await tx.one('SELECT id FROM users WHERE id = ?', [merged.agentId])))) {
+        merged.agentId = null;
+        keepAgentName = existing.agentName ?? existing.agent_name ?? undefined;
+      }
       // the real contract price column only: the serializer falls back to `price` (= the deal value), which made a new
       // `amount` on a deal without a contract price silently ignored
       merged.contractPrice = existing.contractPrice ?? existing.contract_price ?? undefined;
@@ -162,7 +169,7 @@ export function dealRoutes(ctx) {
       const newValue = Number(merged.contractPrice || merged.amount || 0);
       const changed = (parsed.agentId !== undefined && Number(parsed.agentId) !== storedSeller)
         || ((parsed.contractPrice !== undefined || parsed.amount !== undefined) && newValue !== storedValue);
-      const row = await buildRow(tx, merged, { id, now: nowSql(), create: false, keepCommission: changed ? undefined : Number(existing.commission ?? 0) });
+      const row = await buildRow(tx, merged, { id, now: nowSql(), create: false, keepCommission: changed ? undefined : Number(existing.commission ?? 0), keepAgentName });
       const filtered = schema.only('deals', row);
       const cols = Object.keys(filtered);
       await tx.exec(`UPDATE deals SET ${cols.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`, [...cols.map((c) => filtered[c]), id]);
